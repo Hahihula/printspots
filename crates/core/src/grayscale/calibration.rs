@@ -42,5 +42,9 @@ pub fn generate_calibration_objects(config: &PrintConfig, square_size: f32, flat
         }
     }
     
-    PrintObjects { black_mesh, white_mesh }
+    let mut objects = PrintObjects::new();
+    objects.add_mesh(black_mesh, "Black Layer", "#000000");
+    objects.add_mesh(white_mesh, "White Layer", "#FFFFFF");
+    crate::grayscale::apply_print_settings(&mut objects, config);
+    objects
 }

@@ -232,13 +232,17 @@ Full documentation coming soon.
 
 ## License
 
-MIT
+Licensed under either of [MIT](LICENSE) or [Apache-2.0](LICENSE-APACHE), at your option.
 
 ---
 
 ## Contributing
 
 Contributions, bug reports, and feature requests are welcome! Please check back after the source code release for contribution guidelines.
+
+Multi-filament color printing is unfinished and left out of releases. To work on it, enable the
+`color` cargo feature: `cargo run -p printspots-cli --features color -- color --help` for the CLI,
+`yarn tauri dev --features color` (in `gui/`) for the GUI.
 
 ---
 

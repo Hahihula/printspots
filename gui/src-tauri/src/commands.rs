@@ -1,16 +1,14 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::fs;
 use std::process::Command;
 use serde::{Deserialize, Serialize};
 use printspots_core::{
     config::{PrintConfig,PrintingConstraints},
-    grayscale::{calibration::generate_calibration_objects, export_to_3mf, generate::generate_image},
+    grayscale::{calibration::generate_calibration_objects, export_to_3mf},
 };
-use printspots_core::mesh::add_build_plate_padding;
-use image::Rgb;
-use printspots_core::grayscale::{ColorPalette, image_processing::dither_to_palette, enforce_min_feature_size};
-use image::{DynamicImage, ImageReader, Luma, GrayImage};
+use image::{DynamicImage, ImageReader, Luma, GrayImage, Rgb};
 use std::io::Cursor;
+use printspots_core::grayscale::{ColorPalette, pipeline::{self, Control, ModelOptions}};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilamentInfo {
@@ -22,6 +20,7 @@ pub struct FilamentInfo {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CalibrationSettings {
     pub filaments: Vec<FilamentInfo>,
+    pub usable_layers: Option<Vec<u32>>,
     // Advanced Settings
     pub base_thickness: f32,
     pub layer_thickness: f32,
@@ -36,10 +35,6 @@ pub fn generate_calibration(profile: PrinterProfile, settings: CalibrationSettin
         .ok_or("Could not determine config directory")?
         .join("printspots")
         .join("calibrations");
-
-    if !config_dir.exists() {
-        fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
-    }
 
     if !config_dir.exists() {
         fs::create_dir_all(&config_dir).map_err(|e| e.to_string())?;
@@ -72,7 +67,6 @@ pub fn generate_calibration(profile: PrinterProfile, settings: CalibrationSettin
 
     Ok(output_path_str)
 }
-
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrinterProfile {
@@ -108,6 +102,7 @@ pub fn save_printer_profile(profile: PrinterProfile) -> Result<(), String> {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PaletteData {
     pub id: Option<String>,
+    pub palette_type: String, // "grayscale" or "multicolor"
     pub colors: Vec<[u8; 3]>,
     pub layer_counts: Vec<u32>,
 }
@@ -121,6 +116,10 @@ pub fn save_palette(data: PaletteData, name: String) -> Result<String, String> {
     let palette = ColorPalette {
         colors,
         layer_counts: data.layer_counts,
+        // TODO: record the calibration print's layer thickness and filament colors here too.
+        layer_thickness_mm: None,
+        base_color: None,
+        top_color: None,
     };
     
     let config_dir = dirs::config_dir()
@@ -186,15 +185,22 @@ pub fn get_palettes() -> Result<Vec<PaletteData>, String> {
         let path = entry.path();
         
         if path.extension().and_then(|s| s.to_str()) == Some("ron") {
-            // Load using Core struct which handles RON
+            // Multi-color palettes from the CLI (only with the `color` feature).
+            if let Some(palette) = crate::color::palette_data(&path) {
+                palettes.push(palette);
+                continue;
+            }
+
+            // Try loading as ColorPalette (grayscale palettes)
             match ColorPalette::load_from_file(&path) {
                 Ok(core_palette) => {
                     // Convert back to Transport Struct
                      let colors: Vec<[u8; 3]> = core_palette.colors.iter()
                         .map(|c| [c.0[0], c.0[1], c.0[2]])
                         .collect();
-                    
+
                      let palette = PaletteData {
+                         palette_type: "grayscale".to_string(),
                          colors,
                          layer_counts: core_palette.layer_counts,
                          id: Some(path.file_stem().unwrap().to_string_lossy().to_string())
@@ -202,7 +208,7 @@ pub fn get_palettes() -> Result<Vec<PaletteData>, String> {
                      palettes.push(palette);
                 },
                 Err(e) => {
-                     println!("Failed to parse palette {:?}: {}", path, e);
+                     eprintln!("[WARNING] Skipping unreadable palette {:?}: {}", path, e);
                 }
             }
         }
@@ -210,6 +216,7 @@ pub fn get_palettes() -> Result<Vec<PaletteData>, String> {
     
     Ok(palettes)
 }
+
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct WizardProgress {
@@ -370,6 +377,7 @@ pub fn import_image(project_id: String, source_path: String) -> Result<String, S
         "jpg" | "jpeg" => "image/jpeg",
         "webp" => "image/webp",
         "bmp" => "image/bmp",
+        "svg" => "image/svg+xml",
         _ => "application/octet-stream",
     };
 
@@ -388,6 +396,15 @@ pub struct ProjectConfig {
     pub flat_top: bool,
 }
 
+pub(crate) fn print_config(project_config: &ProjectConfig, max_layers: f32) -> PrintConfig {
+    PrintConfig {
+        base_thickness: project_config.base_thickness,
+        layer_thickness: project_config.layer_thickness,
+        image_size_mm: project_config.image_size_mm,
+        max_layers,
+    }
+}
+
 #[tauri::command]
 pub async fn generate_prediction(
     project_id: String,
@@ -395,6 +412,7 @@ pub async fn generate_prediction(
     project_config: ProjectConfig,
     printer_profile_id: String,
     palette_id: String,
+    project_type: String,
 ) -> Result<String, String> {
     
 
@@ -426,18 +444,12 @@ pub async fn generate_prediction(
         (img.to_rgb8(), None)
     };
 
-    // Load palette
+    // Load palette based on project type
     let palette_path = dirs::config_dir()
         .ok_or("Could not determine config directory")?
         .join("printspots")
         .join("palettes")
         .join(format!("{}.ron", palette_id));
-    
-    let palette = ColorPalette::load_from_file(&palette_path)
-        .map_err(|e| format!("Failed to load palette: {}", e))?;
-
-    // Derive max_layers from palette
-    let max_layers = palette.layer_counts.len() as f32;
 
     // Load printer profile
     let profile_path = dirs::config_dir()
@@ -451,14 +463,6 @@ pub async fn generate_prediction(
     let printer_profile: PrinterProfile = serde_json::from_str(&profile_content)
         .map_err(|e| format!("Failed to parse printer profile: {}", e))?;
 
-    // Build PrintConfig
-    let config = PrintConfig {
-        base_thickness: project_config.base_thickness,
-        layer_thickness: project_config.layer_thickness,
-        image_size_mm: project_config.image_size_mm,
-        max_layers,
-    };
-
     // Build PrintingConstraints
     let constraints = PrintingConstraints {
         min_feature_size_mm: 2.0 * printer_profile.nozzle_diameter,
@@ -466,11 +470,15 @@ pub async fn generate_prediction(
         erosion_dilation_passes: 1, // TODO: expose in advanced section
     };
 
-    // Apply dithering
-    let dithered = dither_to_palette(&rgb_img, &palette);
-
-    // Apply feature size enforcement
-    let printable = enforce_min_feature_size(&dithered, &palette, &constraints, &config);
+    let printable = if project_type == "multicolor" {
+        crate::color::predict(&rgb_img, &palette_path, &project_config, &constraints)?
+    } else {
+        let gray_palette = ColorPalette::load_from_file(&palette_path)
+            .map_err(|e| format!("Failed to load grayscale palette: {}", e))?;
+        let config = print_config(&project_config, gray_palette.layer_counts.len() as f32);
+        pipeline::predict(&rgb_img, &gray_palette, &config, &constraints, Control::default())
+            .map_err(|e| e.to_string())?
+    };
 
     // Save to project directory
     let project_dir = dirs::config_dir()
@@ -516,6 +524,7 @@ pub async fn generate_3mf(
     project_config: ProjectConfig,
     _printer_profile_id: String,
     palette_id: String,
+    project_type: String,
 ) -> Result<MeshStats, String> {
     
 
@@ -551,48 +560,69 @@ pub async fn generate_3mf(
         None
     };
 
-    // Load palette
+    // Load palette based on project type
     let palette_path = dirs::config_dir()
         .ok_or("Could not determine config directory")?
         .join("printspots")
         .join("palettes")
         .join(format!("{}.ron", palette_id));
-    
-    let palette = ColorPalette::load_from_file(&palette_path)
-        .map_err(|e| format!("Failed to load palette: {}", e))?;
 
-    // Derive max_layers from palette
-    let max_layers = palette.layer_counts.len() as f32;
-
-    // Build PrintConfig
-    let config = PrintConfig {
-        base_thickness: project_config.base_thickness,
-        layer_thickness: project_config.layer_thickness,
-        image_size_mm: project_config.image_size_mm,
-        max_layers,
+    let image_objects = if project_type == "multicolor" {
+        crate::color::build_model(&prediction, &palette_path, &project_config, mask.as_ref())?
+    } else {
+        let gray_pal = ColorPalette::load_from_file(&palette_path)
+            .map_err(|e| format!("Failed to load grayscale palette: {}", e))?;
+        let config = print_config(&project_config, gray_pal.layer_counts.len() as f32);
+        let options = ModelOptions {
+            flat_top: project_config.flat_top,
+            add_pads: project_config.add_pads,
+            ..ModelOptions::default()
+        };
+        pipeline::build_model(&prediction, &gray_pal, &config, options, mask.as_ref(), Control::default())
+            .map_err(|e| e.to_string())?
     };
-
-    // Generate 3D meshes
-    let mut image_objects = generate_image(&prediction, &palette, &config, project_config.flat_top, mask.as_ref());
-
-    // Add pads if requested
-    if project_config.add_pads {
-        add_build_plate_padding(&mut image_objects.black_mesh, 10.0);
-        add_build_plate_padding(&mut image_objects.white_mesh, 10.0);
-    }
 
     // Export to 3MF
     let output_path = project_dir.join("output.3mf");
     export_to_3mf(&image_objects, output_path.to_str().unwrap())
         .map_err(|e| format!("Failed to export 3MF: {}", e))?;
 
-    // Collect stats
+    // Collect stats - use correct mesh names based on project type
+    let (black_vertices, black_triangles, white_vertices, white_triangles) = if project_type == "multicolor" {
+        // For multicolor: Black Base + sum of all filament meshes
+        let black_mesh = image_objects.get_mesh_by_name("Black Base");
+        let black_v = black_mesh.map(|m| m.vertices.vertex.len()).unwrap_or(0);
+        let black_t = black_mesh.map(|m| m.triangles.triangle.len()).unwrap_or(0);
+
+        // Sum all filament meshes
+        let mut filament_v = 0;
+        let mut filament_t = 0;
+        for obj in image_objects.meshes.iter() {
+            if obj.name != "Black Base" {
+                filament_v += obj.mesh.vertices.vertex.len();
+                filament_t += obj.mesh.triangles.triangle.len();
+            }
+        }
+
+        (black_v, black_t, filament_v, filament_t)
+    } else {
+        // For grayscale: Black Layer + White Layer
+        let black_mesh = image_objects.get_mesh_by_name("Black Layer");
+        let white_mesh = image_objects.get_mesh_by_name("White Layer");
+        (
+            black_mesh.map(|m| m.vertices.vertex.len()).unwrap_or(0),
+            black_mesh.map(|m| m.triangles.triangle.len()).unwrap_or(0),
+            white_mesh.map(|m| m.vertices.vertex.len()).unwrap_or(0),
+            white_mesh.map(|m| m.triangles.triangle.len()).unwrap_or(0),
+        )
+    };
+
     let stats = MeshStats {
         output_path: output_path.to_string_lossy().to_string(),
-        black_vertices: image_objects.black_mesh.vertices.vertex.len(),
-        black_triangles: image_objects.black_mesh.triangles.triangle.len(),
-        white_vertices: image_objects.white_mesh.vertices.vertex.len(),
-        white_triangles: image_objects.white_mesh.triangles.triangle.len(),
+        black_vertices,
+        black_triangles,
+        white_vertices,
+        white_triangles,
     };
 
     Ok(stats)
@@ -602,6 +632,8 @@ pub async fn generate_3mf(
 pub struct ProjectData {
     pub id: String,
     pub name: String,
+    #[serde(default)]
+    pub project_type: String,
     pub image_size_mm: f32,
     pub base_thickness: f32,
     pub layer_thickness: f32,
@@ -654,6 +686,70 @@ pub fn load_project_from_file(
         .map_err(|e| format!("Failed to parse project file: {}", e))?;
     
     Ok(project_data)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LabelGenerateConfig {
+    pub width_mm: Option<f32>,
+    pub height_mm: Option<f32>,
+    pub thickness_mm: f32,
+    pub n_colors: u32,
+    pub doublesided: bool,
+}
+
+fn find_source_file(project_dir: &Path) -> Result<PathBuf, String> {
+    for ext in &["png", "jpg", "jpeg", "bmp", "webp", "svg"] {
+        let path = project_dir.join(format!("source_image.{}", ext));
+        if path.exists() {
+            return Ok(path);
+        }
+    }
+    Err("No source image found in project directory".to_string())
+}
+
+#[tauri::command]
+pub async fn generate_label_3mf(
+    project_id: String,
+    label_config: LabelGenerateConfig,
+) -> Result<MeshStats, String> {
+    let project_dir = dirs::config_dir()
+        .ok_or("Could not determine config directory")?
+        .join("printspots")
+        .join("projects")
+        .join(&project_id);
+
+    let source_path = find_source_file(&project_dir)?;
+
+    let objects = printspots_core::label::generate_label_from_file(
+        &source_path,
+        label_config.width_mm,
+        label_config.height_mm,
+        label_config.thickness_mm,
+        label_config.n_colors as usize,
+        label_config.doublesided,
+    ).map_err(|e| e.to_string())?;
+
+    let output_path = project_dir.join("output.3mf");
+    export_to_3mf(&objects, output_path.to_str().unwrap())
+        .map_err(|e| format!("Failed to export 3MF: {}", e))?;
+
+    let total_vertices: usize = objects.meshes.iter().map(|m| m.mesh.vertices.vertex.len()).sum();
+    let total_triangles: usize = objects.meshes.iter().map(|m| m.mesh.triangles.triangle.len()).sum();
+    let n_color_objects = objects.meshes.len();
+
+    Ok(MeshStats {
+        output_path: output_path.to_string_lossy().to_string(),
+        black_vertices: total_vertices,
+        black_triangles: total_triangles,
+        white_vertices: n_color_objects,
+        white_triangles: 0,
+    })
+}
+
+#[tauri::command]
+pub fn read_file_as_base64(path: String) -> Result<String, String> {
+    let bytes = fs::read(&path).map_err(|e| format!("Failed to read file: {}", e))?;
+    Ok(base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes))
 }
 
 #[tauri::command]

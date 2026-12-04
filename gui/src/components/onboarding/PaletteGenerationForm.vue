@@ -67,7 +67,9 @@
 
       <!-- Palette Creation Step -->
       <div v-if="currentStep === 'palette'">
-        <GrayscaleCalibration :initial-max-layers="localCalibrationData.max_layers" @save="handlePaletteSave" />
+        <!-- Show grayscale or multicolor calibration based on paletteType -->
+        <ColorPaletteCalibration v-if="paletteType === 'multicolor'" :printer-profile="printerProfile" @save="handlePaletteSave" />
+        <GrayscaleCalibration v-else :initial-max-layers="localCalibrationData.max_layers" @save="handlePaletteSave" />
       </div>
 
       <!-- Palette Name Modal -->
@@ -80,12 +82,17 @@
 import { ref, computed } from 'vue';
 import { invoke } from '@tauri-apps/api/core';
 import GrayscaleCalibration from '../palette/GrayscaleCalibration.vue';
+import ColorPaletteCalibration from '../palette/ColorPaletteCalibration.vue';
 import PaletteNameModal from '../modals/PaletteNameModal.vue';
 
 const props = defineProps({
   printerProfile: {
     type: Object,
     required: true
+  },
+  paletteType: {
+    type: String,
+    default: 'grayscale' // 'grayscale' or 'multicolor'
   },
   initialCalibrationData: {
     type: Object,

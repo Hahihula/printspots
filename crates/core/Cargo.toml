@@ -20,6 +20,13 @@ toml.workspace = true
 dirs.workspace = true
 # Other dependencies specific to core
 threemf = { git = "https://github.com/Hahihula/3mf-rs.git", branch="implementations" }
+palette = { version = "0.7", features = ["serializing"] }
+resvg = "0.44"
+zip = { version = "6.0.0", default-features = false, features = ["deflate"] }
+
+[features]
+# Multi-filament color printing. Unfinished: off by default and left out of releases.
+color = []
 
 [dev-dependencies]
 tempfile = "3.8"

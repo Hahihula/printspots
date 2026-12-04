@@ -3,6 +3,7 @@ members = [
     "crates/core",
     "cli",
     "gui/src-tauri",
+    "orca-plugin",
 ]
 resolver = "2"
 

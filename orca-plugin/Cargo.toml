@@ -1,0 +1,31 @@
+[package]
+name = "printspots-orca"
+description = "PrintSpots plugin for OrcaSlicer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+publish = false
+
+[lib]
+name = "_native"
+crate-type = ["cdylib"]
+# A Python extension cannot be linked into a test binary. The logic is tested in printspots-core,
+# and the plugin itself is tested from Python (orca-plugin/tests).
+test = false
+doctest = false
+
+[dependencies]
+image.workspace = true
+printspots-core.workspace = true
+pyo3 = { version = "0.27", features = ["extension-module", "generate-import-lib"] }
+
+[features]
+# The stable ABI links python3.dll on Windows, which OrcaSlicer's bundled Python does not ship,
+# so Windows wheels are built with --no-default-features and link python312.dll instead.
+default = ["abi3"]
+abi3 = ["pyo3/abi3-py312"]
+
+[build-dependencies]
+pyo3-build-config = "0.27"

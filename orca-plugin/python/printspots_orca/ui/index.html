@@ -1,0 +1,196 @@
+<style>/*STYLE*/</style>
+
+<div class="page">
+  <nav class="tabs" role="tablist">
+    <button type="button" role="tab" data-tab="create" class="tab active">Create</button>
+    <button type="button" role="tab" data-tab="calibrate" class="tab">Calibrate filaments</button>
+  </nav>
+
+  <!-- Create: turn an image into a model -->
+  <section id="view-create" class="view">
+    <aside class="panel">
+      <section>
+        <h2>Image</h2>
+        <label class="picker">Choose image…
+          <input id="image" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+        </label>
+        <span class="file-name note" data-for="image">No image chosen</span>
+      </section>
+
+      <section>
+        <h2>Palette</h2>
+        <select id="palette-select" aria-label="Palette">
+          <option value="">Uncalibrated</option>
+        </select>
+        <div id="swatches" class="swatches"></div>
+        <p id="filaments" class="note" hidden></p>
+        <p id="palette-note" class="note" hidden></p>
+        <label class="picker quiet">Import palette file (.ron)…
+          <input id="palette" type="file" accept=".ron,.toml" hidden>
+        </label>
+      </section>
+
+      <section>
+        <h2>Print settings</h2>
+        <label class="field">Width or height (mm)
+          <input type="number" data-key="image_size_mm" min="10" max="400" step="1">
+        </label>
+        <label class="field">Detail (pixels)
+          <input type="number" data-key="max_pixels" min="50" max="2000" step="10">
+        </label>
+        <label class="field">Base thickness (mm)
+          <input type="number" data-key="base_thickness_mm" min="0" max="5" step="0.1">
+        </label>
+        <label class="field">Image layer thickness (mm)
+          <input id="layer-thickness" type="number" data-key="layer_thickness_mm" min="0.01" max="0.5" step="0.01">
+        </label>
+        <label class="field">Smallest feature (mm)
+          <input type="number" data-key="min_feature_mm" min="0" max="5" step="0.1">
+        </label>
+        <label class="check"><input type="checkbox" data-key="flat_top"> Flat top</label>
+        <label class="check"><input type="checkbox" data-key="add_pads"> Add plate pads</label>
+      </section>
+
+      <section class="actions">
+        <button id="create" type="button" disabled>Create model</button>
+        <button id="send" type="button" disabled>Send to plate</button>
+        <input id="path" type="text" readonly hidden aria-label="Model file">
+        <p class="note">The model sets its own layer height and 100% infill in OrcaSlicer.</p>
+      </section>
+    </aside>
+
+    <main class="stage">
+      <p id="warning" class="warning">
+        Uncalibrated palette: the preview only approximates the print. Calibrate your filaments
+        for an accurate result.
+      </p>
+      <p id="model-notes" class="warning" hidden></p>
+      <div class="compare">
+        <figure>
+          <figcaption>Original</figcaption>
+          <div class="frame" id="original-frame">
+            <img id="original" alt="Original image">
+            <p class="placeholder muted">Choose an image to start</p>
+          </div>
+        </figure>
+        <figure>
+          <figcaption>As printed <span id="dims" class="muted"></span></figcaption>
+          <div class="frame" id="preview-frame">
+            <img id="preview" class="pixelated" alt="Print preview">
+            <p class="placeholder muted">The print preview appears here</p>
+          </div>
+        </figure>
+      </div>
+    </main>
+  </section>
+
+  <!-- Calibrate: print a swatch, photograph it, turn the photo into a palette -->
+  <section id="view-calibrate" class="view" hidden>
+    <aside class="panel">
+      <section>
+        <h2>1. Print the calibration swatch</h2>
+        <label class="field">Image layer thickness (mm)
+          <input type="number" data-cal="layer_thickness_mm" min="0.01" max="0.5" step="0.01">
+        </label>
+        <label class="field">Base thickness (mm)
+          <input type="number" data-cal="base_thickness_mm" min="0.2" max="5" step="0.1">
+        </label>
+        <label class="field">Steps (top layers)
+          <input type="number" data-cal="max_layers" min="1" max="50" step="1">
+        </label>
+        <label class="field">Square size (mm)
+          <input type="number" data-cal="square_size_mm" min="3" max="30" step="1">
+        </label>
+        <label class="field">Base filament color
+          <input type="color" data-cal="base_color">
+        </label>
+        <label class="field">Top filament color
+          <input type="color" data-cal="top_color">
+        </label>
+        <p class="note">Print it with the base filament in slot 1 and the top filament in slot 2.</p>
+        <button id="cal-create" type="button">Create calibration print</button>
+        <button id="cal-send" type="button" disabled>Send to plate</button>
+        <input id="cal-path" type="text" readonly hidden aria-label="Calibration print file">
+      </section>
+
+      <section>
+        <h2>2. Photograph it</h2>
+        <p class="note">Photograph or scan the print from above, lit evenly from the front.</p>
+        <label class="picker">Choose photo…
+          <input id="cal-photo" type="file" accept="image/png,image/jpeg,image/webp,image/bmp" hidden>
+        </label>
+        <span class="file-name note" data-for="cal-photo">No photo chosen</span>
+        <div class="toolbar">
+          <button type="button" class="quiet" id="cal-rotate-left" title="Rotate left">⟲</button>
+          <button type="button" class="quiet" id="cal-rotate-right" title="Rotate right">⟳</button>
+          <button type="button" class="quiet" id="cal-flip-h" title="Flip horizontally">⇋</button>
+          <button type="button" class="quiet" id="cal-flip-v" title="Flip vertically">⇵</button>
+        </div>
+        <div class="toolbar">
+          <button type="button" class="quiet" id="cal-auto-wb">Auto white balance</button>
+          <button type="button" class="quiet" id="cal-pick-white">Pick white</button>
+          <button type="button" class="quiet" id="cal-reset">Reset</button>
+        </div>
+        <label class="field">Grid columns
+          <input type="number" id="cal-cols" min="1" max="10" step="1">
+        </label>
+        <label class="field">Grid rows
+          <input type="number" id="cal-rows" min="1" max="10" step="1">
+        </label>
+      </section>
+
+      <section>
+        <h2>3. Pick the colors</h2>
+        <div class="toolbar">
+          <button type="button" id="cal-auto-pick">Pick all</button>
+          <button type="button" class="quiet" id="cal-eyedropper">Eyedropper</button>
+          <button type="button" class="quiet" id="cal-clear">Clear</button>
+        </div>
+        <label class="check"><input type="checkbox" id="cal-stop" checked> Ignore steps after the color stops changing</label>
+        <label class="check"><input type="checkbox" id="cal-skip-similar"> Skip steps similar to the previous one</label>
+      </section>
+
+      <section class="actions">
+        <h2>4. Save the palette</h2>
+        <input id="cal-name" type="text" placeholder="For example: black and white PLA" aria-label="Palette name">
+        <button id="cal-save" type="button" disabled>Save palette</button>
+      </section>
+    </aside>
+
+    <main class="stage">
+      <p id="cal-help" class="note">
+        Load a photo, then drag the grid over the squares. Drag inside it to move it, or a corner
+        to resize it. Rotate or flip the photo until square 0 (no top layers) sits where it is
+        numbered. Click a square to pick its color.
+      </p>
+      <div class="cal-stage" id="cal-stage">
+        <canvas id="cal-canvas"></canvas>
+        <p class="placeholder muted" id="cal-placeholder">Load a photo of the calibration print</p>
+      </div>
+      <div class="cal-swatches" id="cal-swatches" aria-label="Picked colors"></div>
+    </main>
+  </section>
+
+  <div id="confirm" class="modal" hidden role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="dialog">
+      <h3 id="confirm-title">No calibrated palette selected</h3>
+      <p>
+        The preview uses guessed colors, so the print can look quite different. Calibrating takes a
+        print of a few minutes and makes the preview match your filaments.
+      </p>
+      <p>Create the model anyway?</p>
+      <div class="dialog-buttons">
+        <button type="button" class="quiet" id="confirm-calibrate">Calibrate first</button>
+        <button type="button" class="quiet" id="confirm-cancel">Cancel</button>
+        <button type="button" id="confirm-ok">I understand, create it</button>
+      </div>
+    </div>
+  </div>
+
+  <footer>
+    <span id="status" class="muted" role="status">Ready</span>
+    <button id="cancel" type="button" class="quiet" hidden>Cancel</button>
+  </footer>
+</div>
+
+<script>/*SCRIPT*/</script>

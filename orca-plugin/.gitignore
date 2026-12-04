@@ -1,0 +1,10 @@
+dist/
+hub/
+__pycache__/
+.pytest_cache/
+.venv/
+# Written by build.rs on every build, with the fingerprint of the Python files.
+python/printspots_orca/_build.py
+# Native module left in the package by `maturin develop`.
+python/printspots_orca/_native*.so
+python/printspots_orca/_native*.pyd

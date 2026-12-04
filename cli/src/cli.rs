@@ -1,5 +1,5 @@
 use clap::{Parser, Subcommand};
-use std::path::{Path, PathBuf};
+use std::path::{PathBuf};
 
 #[derive(Parser)]
 #[command(name = "printspots")]
@@ -34,9 +34,9 @@ pub enum Commands {
         #[arg(short, long)]
         input: PathBuf,
 
-        /// Size of the image in mm (the larger dimension will be scaled to this size)
-        #[arg(short = 's', long, default_value = "100")]
-        size: u32,
+        /// Size of the image's larger dimension in mm (defaults to the configured size)
+        #[arg(short = 's', long)]
+        size: Option<u32>,
 
         /// Should the output mesh have flat top
         #[arg(long)]
@@ -59,6 +59,44 @@ pub enum Commands {
         output: PathBuf,
     },
 
+    /// Generate a flat multi-color label from an image or SVG
+    GenerateLabel {
+        /// Input file: PNG, JPG, or SVG
+        #[arg(short, long)]
+        input: PathBuf,
+
+        /// Label width in mm (required if --height is not given)
+        #[arg(long)]
+        width: Option<f32>,
+
+        /// Label height in mm (required if --width is not given)
+        #[arg(long)]
+        height: Option<f32>,
+
+        /// Extrusion depth of the label in mm
+        #[arg(short, long, default_value = "3.0")]
+        thickness: f32,
+
+        /// Number of dominant colors to extract (PNG/JPG only; SVG uses exact fill colors)
+        #[arg(short, long, default_value = "5")]
+        colors: usize,
+
+        /// Generate a double-sided label (not yet implemented)
+        #[arg(long, default_value_t = false)]
+        doublesided: bool,
+
+        /// Output 3MF filename
+        #[arg(short, long, default_value = "label.3mf")]
+        output: PathBuf,
+    },
+
     /// Configure default print settings - run this before any other command
     Configure,
+
+    /// Color related commands
+    #[cfg(feature = "color")]
+    Color {
+        #[command(subcommand)]
+        command: crate::color::ColorCommands,
+    },
 }
