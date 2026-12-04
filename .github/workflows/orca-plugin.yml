@@ -3,8 +3,6 @@ name: OrcaSlicer plugin
 on:
   push:
     branches: [main, orca-plugin]
-    # Tag pushes always run; path filters only apply to branch pushes.
-    tags: ["*"]
     paths:
       - "orca-plugin/**"
       - "crates/core/**"
@@ -16,6 +14,10 @@ on:
       - "crates/core/**"
       - "Cargo.toml"
       - ".github/workflows/orca-plugin.yml"
+  # GitLab CI creates the GitHub release for each tag (job github:release:create). The wheels
+  # are built and attached to it here. Tag pushes are not a trigger, so a tag builds only once.
+  release:
+    types: [published]
   workflow_dispatch:
 
 permissions:
@@ -25,9 +27,12 @@ jobs:
   test:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
-      - uses: astral-sh/setup-uv@v5
+      - uses: astral-sh/setup-uv@v10
+        with:
+          # No lockfile to key the cache on, so it would never be refreshed.
+          enable-cache: false
       - name: Test core
         run: cargo test -p printspots-core
       - name: Build Linux wheel
@@ -45,13 +50,14 @@ jobs:
         include:
           - { name: linux-x86_64, runner: ubuntu-latest, target: x86_64, manylinux: "2_28" }
           - { name: linux-arm64, runner: ubuntu-latest, target: aarch64, manylinux: "2_28" }
-          - { name: macos-universal, runner: macos-14, target: universal2-apple-darwin }
+          # Apple Silicon runner; the universal2 target also builds the x86_64 half.
+          - { name: macos-universal, runner: macos-latest, target: universal2-apple-darwin }
           # Windows: link python312.dll, not the stable-ABI python3.dll that OrcaSlicer lacks.
           - { name: windows-x86_64, runner: windows-latest, target: x64, extra: "--no-default-features -i python3.12" }
           - { name: windows-arm64, runner: windows-latest, target: aarch64-pc-windows-msvc, extra: "--no-default-features -i python3.12" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
         with:
           python-version: "3.12"
       - name: Build wheel
@@ -62,8 +68,71 @@ jobs:
           args: --release --out dist --manifest-path orca-plugin/Cargo.toml ${{ matrix.extra }}
       - name: Rename for OrcaCloud
         run: python orca-plugin/scripts/hub_wheel_names.py dist hub
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: printspots-orca-${{ matrix.name }}
           path: hub/*.whl
           if-no-files-found: error
+
+  release:
+    # Runs only when every wheel built, so a release never gets a partial set.
+    needs: wheels
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      # Orca Cloud trusted publishing: a GitHub OIDC token proves the run is this repo's release.
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: printspots-orca-*
+          path: hub
+          merge-multiple: true
+      - name: Check the wheel version matches the tag
+        env:
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          version="${TAG#v}"
+          ls hub/*.whl
+          for wheel in hub/*.whl; do
+            case "$(basename "$wheel")" in
+              printspots_orca_"$version"_*) ;;
+              *) echo "::error::$(basename "$wheel") does not match tag $TAG (expected version $version). Bump the workspace version."; exit 1 ;;
+            esac
+          done
+      - name: Attach wheels to the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" hub/*.whl --clobber --repo "$GITHUB_REPOSITORY"
+      # See "Publish from GitHub" in https://cloud.orcaslicer.com/wiki/. Needs the plugin listing
+      # on Orca Cloud with this repository connected under "GitHub publishing", and its
+      # "Release workflow URL" saved as the repository variable ORCACLOUD_PUBLISH_URL.
+      # The tag becomes the version and must be higher than the one on Orca Cloud.
+      - name: Publish to Orca Cloud
+        env:
+          PUBLISH_URL: ${{ vars.ORCACLOUD_PUBLISH_URL }}
+          TAG: ${{ github.event.release.tag_name }}
+          NOTES: ${{ github.event.release.body }}
+        run: |
+          if [ -z "$PUBLISH_URL" ]; then
+            echo "::notice::ORCACLOUD_PUBLISH_URL is not set, so the wheels were not published to Orca Cloud."
+            exit 0
+          fi
+          token=$(curl -sSf -H "Authorization: Bearer $ACTIONS_ID_TOKEN_REQUEST_TOKEN" \
+            "$ACTIONS_ID_TOKEN_REQUEST_URL&audience=orcacloud" | jq -r .value)
+          metadata=$(jq -n --arg version "${TAG#v}" --arg changelog "$(printf '%s' "$NOTES" | head -c 4000)" \
+            '{version: $version, changelog: $changelog}')
+          files=()
+          for wheel in hub/*.whl; do files+=(-F "files=@$wheel"); done
+          status=$(curl -sS -o response.json -w '%{http_code}' -X POST "$PUBLISH_URL" \
+            -H "Authorization: Bearer $token" --form-string "metadata=$metadata" "${files[@]}")
+          if [ "$status" != 201 ]; then
+            # The logs of this public repository are public, and the response can carry check
+            # results meant for the plugin's creator, so print only its error fields.
+            echo "::error::Orca Cloud answered HTTP $status (401: repository not connected to the plugin, 503: automated check did not finish, re-run)."
+            jq -r '[.error, .message, .code, .detail] | map(select(. != null) | tostring) | join("\n")' response.json 2>/dev/null || true
+            exit 1
+          fi
+          jq -r '"Published to Orca Cloud: status \(.status), version \(.version), security \(.security.level)"' response.json
