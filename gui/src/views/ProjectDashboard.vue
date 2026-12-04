@@ -43,15 +43,17 @@ onMounted(async () => {
 });
 
 function handleNewProject() {
-  // Validate we have necessary printer/palette info?
-  if (!profileStore.hasProfiles || !paletteStore.hasPalettes) {
-    alert("Please ensure you have at least one Printer Profile and one Palette created.");
-    return;
-  }
   projectStore.createNewProject();
 }
 
 async function handleSaveConfig(config) {
+  // For grayscale/multicolor, require a palette and printer profile before proceeding
+  if (config.project_type !== 'label') {
+    if (!profileStore.hasProfiles || !paletteStore.hasPalettes) {
+      alert("Please ensure you have at least one Printer Profile and one Palette created before creating a grayscale or multicolor project.");
+      return;
+    }
+  }
   try {
     await projectStore.confirmProjectConfig(config);
   } catch (err) {

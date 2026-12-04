@@ -6,7 +6,7 @@
         <p class="text-text-muted">Generate a color palette by calibrating your filaments.</p>
       </div>
 
-      <PaletteGenerationForm v-if="printerProfile" :printer-profile="printerProfile" :show-cancel="true"
+      <PaletteGenerationForm v-if="printerProfile" :printer-profile="printerProfile" :palette-type="paletteType" :show-cancel="true"
         @save="handleSave" @cancel="handleCancel" />
 
       <div v-else class="text-center text-text-muted">
@@ -21,15 +21,23 @@
 
 <script setup>
 import { computed } from 'vue';
-import { useRouter } from 'vue-router';
+import { useRouter, useRoute } from 'vue-router';
 import { usePrinterProfileStore } from '../stores/printerProfile';
 import { usePaletteStore } from '../stores/palette';
 import { invoke } from '@tauri-apps/api/core';
 import PaletteGenerationForm from '../components/onboarding/PaletteGenerationForm.vue';
+import { features } from '../features';
 
 const router = useRouter();
+const route = useRoute();
 const profileStore = usePrinterProfileStore();
 const paletteStore = usePaletteStore();
+
+// Get palette type from query param (defaults to grayscale). Multi-color only in builds with it.
+const paletteType = computed(() => {
+  const type = route.query.type || 'grayscale';
+  return type === 'multicolor' && !features.color ? 'grayscale' : type;
+});
 
 const printerProfile = computed(() => {
   return profileStore.activeProfile || profileStore.profiles[0];

@@ -2,35 +2,61 @@ use image::{ImageBuffer, Rgb, RgbImage};
 
 use crate::grayscale::ColorPalette;
 
+/// Perceived brightness (ITU-R BT.601 luma), 0 to 255.
+pub fn luminance(pixel: &Rgb<u8>) -> f32 {
+    0.299 * pixel[0] as f32 + 0.587 * pixel[1] as f32 + 0.114 * pixel[2] as f32
+}
+
+/// Floyd-Steinberg dither an image onto the palette's colors by brightness.
+///
+/// Matching by brightness rather than RGB distance works for any two filaments, for example a
+/// palette from red to pink, where the photo's colors are nowhere near the palette's.
 pub fn dither_to_palette(input_image: &RgbImage, palette: &ColorPalette) -> RgbImage {
     let (width, height) = input_image.dimensions();
-    let mut grayscale = to_grayscale(input_image);
-    let mut output = input_image.clone();
-    
-    // Floyd-Steinberg dithering
+    let levels: Vec<(f32, Rgb<u8>)> = palette.colors.iter().map(|color| (luminance(color), *color)).collect();
+    let mut brightness: Vec<f32> = input_image.pixels().map(luminance).collect();
+    let mut output = RgbImage::new(width, height);
+    let index = |x: u32, y: u32| (y * width + x) as usize;
+
     for y in 0..height {
         for x in 0..width {
-            let old_pixel = *grayscale.get_pixel(x, y);
-            let new_pixel = find_closest_palette_color(&old_pixel, palette);
-            output.put_pixel(x, y, new_pixel);
-            
-            let error = calculate_color_error(&old_pixel, &new_pixel);
-            distribute_error(&mut grayscale, x, y, width, height, &error);
+            let value = brightness[index(x, y)];
+            // The first of equally close levels wins, so the result is reproducible.
+            let Some(&(level, color)) = levels
+                .iter()
+                .min_by(|a, b| (a.0 - value).abs().total_cmp(&(b.0 - value).abs()))
+            else {
+                return output;
+            };
+            output.put_pixel(x, y, color);
+
+            let error = value - level;
+            let mut spread = |dx: i32, dy: i32, factor: f32| {
+                let (nx, ny) = (x as i32 + dx, y as i32 + dy);
+                if nx >= 0 && nx < width as i32 && ny >= 0 && ny < height as i32 {
+                    let target = &mut brightness[index(nx as u32, ny as u32)];
+                    *target = (*target + error * factor).clamp(0.0, 255.0);
+                }
+            };
+            spread(1, 0, 7.0 / 16.0);
+            spread(-1, 1, 3.0 / 16.0);
+            spread(0, 1, 5.0 / 16.0);
+            spread(1, 1, 1.0 / 16.0);
         }
     }
-    
+
     output
 }
 
 pub fn to_grayscale(image: &RgbImage) -> RgbImage {
     let (width, height) = image.dimensions();
     let mut grayscale = ImageBuffer::new(width, height);
-    
+
     for (x, y, pixel) in image.enumerate_pixels() {
-        let gray = (0.299 * pixel[0] as f32 + 0.587 * pixel[1] as f32 + 0.114 * pixel[2] as f32) as u8;
+        let gray = luminance(pixel) as u8;
         grayscale.put_pixel(x, y, Rgb([gray, gray, gray]));
     }
-    
+
     grayscale
 }
 
@@ -47,45 +73,45 @@ pub fn mirror_image(image: &RgbImage) -> RgbImage {
     mirrored_image
 }
 
-fn find_closest_palette_color(pixel: &Rgb<u8>, palette: &ColorPalette) -> Rgb<u8> {
-    palette.colors.iter()
-        .min_by(|a, b| {
-            color_distance(pixel, a).partial_cmp(&color_distance(pixel, b)).unwrap()
-        })
-        .copied()
-        .unwrap_or(palette.colors[0])
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-fn color_distance(c1: &Rgb<u8>, c2: &Rgb<u8>) -> f32 {
-    let dr = c1[0] as f32 - c2[0] as f32;
-    let dg = c1[1] as f32 - c2[1] as f32;
-    let db = c1[2] as f32 - c2[2] as f32;
-    (dr * dr + dg * dg + db * db).sqrt()
-}
-
-fn calculate_color_error(old: &Rgb<u8>, new: &Rgb<u8>) -> [i16; 3] {
-    [
-        old[0] as i16 - new[0] as i16,
-        old[1] as i16 - new[1] as i16,
-        old[2] as i16 - new[2] as i16,
-    ]
-}
-
-fn distribute_error(image: &mut RgbImage, x: u32, y: u32, width: u32, height: u32, error: &[i16; 3]) {
-    let mut distribute = |dx: i32, dy: i32, factor: f32| {
-        let nx = x as i32 + dx;
-        let ny = y as i32 + dy;
-        
-        if nx >= 0 && nx < width as i32 && ny >= 0 && ny < height as i32 {
-            let pixel = image.get_pixel_mut(nx as u32, ny as u32);
-            for i in 0..3 {
-                pixel[i] = ((pixel[i] as i16 + (error[i] as f32 * factor) as i16).clamp(0, 255)) as u8;
-            }
+    fn palette(colors: &[[u8; 3]]) -> ColorPalette {
+        ColorPalette {
+            colors: colors.iter().map(|c| Rgb(*c)).collect(),
+            layer_counts: (0..colors.len() as u32).collect(),
+            ..ColorPalette::fake(1)
         }
-    };
-    
-    distribute(1, 0, 7.0/16.0);   // Right
-    distribute(-1, 1, 3.0/16.0);  // Bottom-left
-    distribute(0, 1, 5.0/16.0);   // Bottom
-    distribute(1, 1, 1.0/16.0);   // Bottom-right
+    }
+
+    #[test]
+    fn colored_palettes_match_by_brightness() {
+        // Red filament under white: more layers of white look lighter.
+        let red_to_pink = palette(&[[150, 0, 0], [200, 90, 90], [250, 200, 200]]);
+        let image = RgbImage::from_fn(3, 1, |x, _| match x {
+            0 => Rgb([10, 10, 10]),
+            1 => Rgb([110, 110, 110]),
+            _ => Rgb([240, 240, 240]),
+        });
+        let dithered = dither_to_palette(&image, &red_to_pink);
+        assert_eq!(dithered.get_pixel(0, 0), &Rgb([150, 0, 0]));
+        assert_eq!(dithered.get_pixel(2, 0), &Rgb([250, 200, 200]));
+    }
+
+    #[test]
+    fn a_light_base_under_a_dark_top_also_works() {
+        let white_to_black = palette(&[[250, 250, 250], [120, 120, 120], [20, 20, 20]]);
+        let image = RgbImage::from_pixel(1, 1, Rgb([25, 25, 25]));
+        assert_eq!(dither_to_palette(&image, &white_to_black).get_pixel(0, 0), &Rgb([20, 20, 20]));
+    }
+
+    #[test]
+    fn dithering_keeps_average_brightness() {
+        let black_white = palette(&[[0, 0, 0], [255, 255, 255]]);
+        let image = RgbImage::from_pixel(32, 32, Rgb([64, 64, 64]));
+        let dithered = dither_to_palette(&image, &black_white);
+        let white = dithered.pixels().filter(|p| p[0] == 255).count() as f32 / (32.0 * 32.0);
+        assert!((white - 0.25).abs() < 0.03, "{white}");
+    }
 }

@@ -1,0 +1,69 @@
+name: OrcaSlicer plugin
+
+on:
+  push:
+    branches: [main, orca-plugin]
+    # Tag pushes always run; path filters only apply to branch pushes.
+    tags: ["*"]
+    paths:
+      - "orca-plugin/**"
+      - "crates/core/**"
+      - "Cargo.toml"
+      - ".github/workflows/orca-plugin.yml"
+  pull_request:
+    paths:
+      - "orca-plugin/**"
+      - "crates/core/**"
+      - "Cargo.toml"
+      - ".github/workflows/orca-plugin.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: astral-sh/setup-uv@v5
+      - name: Test core
+        run: cargo test -p printspots-core
+      - name: Build Linux wheel
+        run: uvx --python 3.12 --with ziglang maturin build --release --zig --compatibility manylinux_2_28 --out dist -m orca-plugin/Cargo.toml
+      - name: Test plugin
+        run: uv run --no-project --python 3.12 --with pytest --with dist/*.whl python -m pytest orca-plugin/tests -q
+
+  wheels:
+    needs: test
+    name: wheel (${{ matrix.name }})
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: linux-x86_64, runner: ubuntu-latest, target: x86_64, manylinux: "2_28" }
+          - { name: linux-arm64, runner: ubuntu-latest, target: aarch64, manylinux: "2_28" }
+          - { name: macos-universal, runner: macos-14, target: universal2-apple-darwin }
+          # Windows: link python312.dll, not the stable-ABI python3.dll that OrcaSlicer lacks.
+          - { name: windows-x86_64, runner: windows-latest, target: x64, extra: "--no-default-features -i python3.12" }
+          - { name: windows-arm64, runner: windows-latest, target: aarch64-pc-windows-msvc, extra: "--no-default-features -i python3.12" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Build wheel
+        uses: PyO3/maturin-action@v1
+        with:
+          target: ${{ matrix.target }}
+          manylinux: ${{ matrix.manylinux || 'auto' }}
+          args: --release --out dist --manifest-path orca-plugin/Cargo.toml ${{ matrix.extra }}
+      - name: Rename for OrcaCloud
+        run: python orca-plugin/scripts/hub_wheel_names.py dist hub
+      - uses: actions/upload-artifact@v4
+        with:
+          name: printspots-orca-${{ matrix.name }}
+          path: hub/*.whl
+          if-no-files-found: error

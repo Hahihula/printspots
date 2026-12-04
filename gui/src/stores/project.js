@@ -21,17 +21,26 @@ export const useProjectStore = defineStore('project', () => {
             const projectId = crypto.randomUUID();
             const now = Date.now();
 
+            const labelSettings = config.project_type === 'label' ? {
+                width_mm: config.width_mm || null,
+                height_mm: config.height_mm || null,
+                thickness_mm: config.thickness_mm ?? 3.0,
+                n_colors: config.n_colors ?? 5,
+                doublesided: config.doublesided ?? false,
+            } : {};
+
             // Create full project structure
             const projectData = {
                 id: projectId,
                 name: config.name,
-                image_size_mm: config.image_size_mm,
-                base_thickness: config.base_thickness,
-                layer_thickness: config.layer_thickness,
-                add_pads: config.add_pads,
-                flat_top: config.flat_top,
+                project_type: config.project_type,
+                image_size_mm: config.image_size_mm ?? 0,
+                base_thickness: config.base_thickness ?? 0,
+                layer_thickness: config.layer_thickness ?? 0,
+                add_pads: config.add_pads ?? false,
+                flat_top: config.flat_top ?? false,
                 source_image: null,
-                settings: {},
+                settings: labelSettings,
                 last_modified: now
             };
 
@@ -47,7 +56,7 @@ export const useProjectStore = defineStore('project', () => {
                 sourceImageUrl: null,
                 predictionImageUrl: null,
                 meshStats: null,
-                lastModified: now
+                lastModified: now,
             };
 
             isDirty.value = false;
@@ -75,10 +84,15 @@ export const useProjectStore = defineStore('project', () => {
     async function loadSourceImage() {
         if (!currentProject.value) return;
 
+        const isLabel = currentProject.value.project_type === 'label';
+
         try {
             const selected = await open({
                 multiple: false,
-                filters: [{
+                filters: isLabel ? [{
+                    name: 'Images & SVG',
+                    extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp', 'svg']
+                }] : [{
                     name: 'Images',
                     extensions: ['png', 'jpg', 'jpeg', 'bmp', 'webp']
                 }]
@@ -143,6 +157,7 @@ export const useProjectStore = defineStore('project', () => {
                 },
                 printerProfileId: profileStore.activeProfileId,
                 paletteId: paletteStore.activePaletteId,
+                projectType: currentProject.value.project_type, // 'grayscale' or 'multicolor'
             });
 
             currentProject.value.predictionImageUrl = predictionDataUrl;
@@ -195,6 +210,7 @@ export const useProjectStore = defineStore('project', () => {
                 projectConfig,
                 printerProfileId: profileStore.activeProfileId,
                 paletteId: paletteStore.activePaletteId,
+                projectType: currentProject.value.project_type,
             });
 
             currentProject.value.meshStats = meshStats;
@@ -202,6 +218,42 @@ export const useProjectStore = defineStore('project', () => {
             return meshStats;
         } catch (err) {
             console.error('Failed to generate 3MF:', err);
+            throw err;
+        } finally {
+            isGenerating3MF.value = false;
+        }
+    }
+
+    async function generateLabel3MF() {
+        if (!currentProject.value) {
+            throw new Error('No project available');
+        }
+        if (!currentProject.value.sourceImageUrl) {
+            throw new Error('No source image loaded. Please load an image first.');
+        }
+
+        try {
+            isGenerating3MF.value = true;
+
+            const s = currentProject.value.settings || {};
+            const labelConfig = {
+                width_mm: s.width_mm || null,
+                height_mm: s.height_mm || null,
+                thickness_mm: s.thickness_mm ?? 3.0,
+                n_colors: s.n_colors ?? 5,
+                doublesided: s.doublesided ?? false,
+            };
+
+            const meshStats = await invoke('generate_label_3mf', {
+                projectId: currentProject.value.id,
+                labelConfig,
+            });
+
+            currentProject.value.meshStats = meshStats;
+            isDirty.value = true;
+            return meshStats;
+        } catch (err) {
+            console.error('Failed to generate label 3MF:', err);
             throw err;
         } finally {
             isGenerating3MF.value = false;
@@ -262,6 +314,7 @@ export const useProjectStore = defineStore('project', () => {
             currentProject.value = {
                 id: projectData.id,
                 name: projectData.name,
+                project_type: projectData.project_type || 'grayscale',
                 sourceImage: projectData.source_image,
                 sourceImageUrl,
                 predictionImageUrl,
@@ -296,6 +349,7 @@ export const useProjectStore = defineStore('project', () => {
         loadSourceImage,
         generatePrediction,
         generate3MF,
+        generateLabel3MF,
         setImageCanvasRef,
         loadProjectFromFile
     };

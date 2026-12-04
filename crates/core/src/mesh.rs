@@ -1,12 +1,5 @@
 use threemf::{model::{Triangle, Triangles, Vertex, Vertices}, Mesh};
 
-#[derive(Debug, Clone)]
-pub struct Rectangle {
-    pub x: u32,
-    pub y: u32,
-    pub width: u32,
-    pub height: u32,
-}
 
 
 pub fn generate_box(

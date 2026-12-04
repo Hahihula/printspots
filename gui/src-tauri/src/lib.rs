@@ -1,6 +1,21 @@
 use anyhow::Result;
 
 mod commands;
+#[cfg(feature = "color")]
+mod color;
+#[cfg(not(feature = "color"))]
+#[path = "color_disabled.rs"]
+mod color;
+
+/// Optional features this build was compiled with, so the frontend can hide what is missing.
+#[tauri::command]
+fn enabled_features() -> Vec<&'static str> {
+    let mut features = Vec::new();
+    if cfg!(feature = "color") {
+        features.push("color");
+    }
+    features
+}
 
 #[tauri::command]
 fn check_config_exists() -> bool {
@@ -20,6 +35,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             check_config_exists,
             check_pallettes_exists,
+            enabled_features,
             commands::save_printer_profile,
             commands::get_printer_profiles,
             commands::generate_calibration,
@@ -34,7 +50,15 @@ pub fn run() {
             commands::generate_3mf,
             commands::save_project_config,
             commands::load_project_from_file,
-            commands::read_project_image
+            commands::read_project_image,
+            #[cfg(feature = "color")]
+            color::save_multi_filament_palette,
+            #[cfg(feature = "color")]
+            color::get_multi_filament_palettes,
+            #[cfg(feature = "color")]
+            color::generate_color_calibration,
+            commands::generate_label_3mf,
+            commands::read_file_as_base64,
             ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

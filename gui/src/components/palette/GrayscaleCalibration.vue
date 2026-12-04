@@ -54,6 +54,12 @@
         </div>
 
         <div class="control-group" style="margin-bottom: 20px;">
+          <label class="checkbox-label">
+            <input type="checkbox" v-model="baseIsBlack"> Base is black
+          </label>
+        </div>
+
+        <div class="control-group" style="margin-bottom: 20px;">
           <label>Output Format (Debug)</label>
           <select v-model="outputFormat">
             <option value="ron">RON (New)</option>
@@ -117,6 +123,7 @@ export default {
         }
       },
       skipSimilarColors: false,
+      baseIsBlack: true,
       outputFormat: 'ron'
     };
   },
@@ -228,6 +235,13 @@ export default {
 
     pickColor(cell) {
       return new Promise((resolve) => {
+        if (this.baseIsBlack && cell.layerIndex === 0) {
+          this.colors[0] = [0, 0, 0];
+          this.selectedLayer = 0;
+          resolve();
+          return;
+        }
+
         const canvas = document.createElement('canvas');
         const ctx = canvas.getContext('2d');
         const img = this.$refs.grid?.$refs.calibrationImage;

@@ -1,9 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use image::{GrayImage, RgbImage};
 use threemf::{model::Triangle, Mesh};
 
-use crate::{config::PrintConfig, grayscale::ColorPalette, mesh::{generate_box, Rectangle}, utils::{ PrintObjects}};
+use crate::{common::{Rectangle}, config::PrintConfig, grayscale::ColorPalette, mesh::generate_box, utils::PrintObjects};
 
 pub fn generate_image(
     image: &RgbImage,
@@ -63,7 +63,10 @@ pub fn generate_image_objects_vectorized(
         }
     }
     
-    PrintObjects { black_mesh, white_mesh }
+    let mut objects = PrintObjects::new();
+    objects.add_mesh(black_mesh, "Black Layer", "#000000");
+    objects.add_mesh(white_mesh, "White Layer", "#FFFFFF");
+    objects
 }
 
 /// Generate ultra-optimized variable height objects
@@ -83,12 +86,12 @@ fn generate_variable_height_optimized(
     
     // Collect all pixels that should have geometry (not masked out)
     let mut all_pixels: Vec<(u32, u32)> = Vec::new();
-    let mut layer_groups: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
-    
-    for ((x, y), &layer_count) in &layer_map {
-        all_pixels.push((*x, *y));
+    let mut layer_groups: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+
+    for &(x, y, layer_count) in &layer_map {
+        all_pixels.push((x, y));
         if layer_count > 0 {
-            layer_groups.entry(layer_count).or_default().push((*x, *y));
+            layer_groups.entry(layer_count).or_default().push((x, y));
         }
     }
     
@@ -97,14 +100,14 @@ fn generate_variable_height_optimized(
     for rect in black_rectangles {
         let world_x = rect.x as f32 * pixel_width;
         let world_y = rect.y as f32 * pixel_height;
-        let rect_width = rect.width as f32 * pixel_width;
+        let white_rect_width = rect.width as f32 * pixel_width;
         let rect_height = rect.height as f32 * pixel_height;
         
         generate_box(
             &mut black_mesh.vertices,
             &mut black_mesh.triangles,
             world_x, world_y, 0.0,
-            rect_width, rect_height, config.base_thickness,
+            white_rect_width, rect_height, config.base_thickness,
         );
     }
     
@@ -129,30 +132,31 @@ fn generate_variable_height_optimized(
         }
     }
     
-    PrintObjects { black_mesh, white_mesh }
+    let mut objects = PrintObjects::new();
+    objects.add_mesh(black_mesh, "Black Layer", "#000000");
+    objects.add_mesh(white_mesh, "White Layer", "#FFFFFF");
+    objects
 }
 
-fn vectorize_image_to_regions(image: &RgbImage, palette: &ColorPalette, mask: Option<&GrayImage>) -> HashMap<u32, Vec<Rectangle>> {
-    let layer_map = image_to_layer_map(image, palette, mask);
-    let mut regions = HashMap::new();
-    let mut layer_pixels: HashMap<u32, Vec<(u32, u32)>> = HashMap::new();
-    
-    for ((x, y), &layer_count) in &layer_map {
-        layer_pixels.entry(layer_count).or_default().push((*x, *y));
+fn vectorize_image_to_regions(image: &RgbImage, palette: &ColorPalette, mask: Option<&GrayImage>) -> BTreeMap<u32, Vec<Rectangle>> {
+    let mut layer_pixels: BTreeMap<u32, Vec<(u32, u32)>> = BTreeMap::new();
+
+    for (x, y, layer_count) in image_to_layer_map(image, palette, mask) {
+        layer_pixels.entry(layer_count).or_default().push((x, y));
     }
-    
-    for (&layer_count, pixels) in &layer_pixels {
-        let rectangles = pixels_to_rectangles(pixels);
-        regions.insert(layer_count, rectangles);
-    }
-    
-    regions
+
+    layer_pixels
+        .into_iter()
+        .map(|(layer_count, pixels)| (layer_count, pixels_to_rectangles(&pixels)))
+        .collect()
 }
 
-fn image_to_layer_map(image: &RgbImage, palette: &ColorPalette, mask: Option<&GrayImage>) -> HashMap<(u32, u32), u32> {
+/// Visible pixels as (x, y, layers), in scan order so the generated mesh is reproducible.
+fn image_to_layer_map(image: &RgbImage, palette: &ColorPalette, mask: Option<&GrayImage>) -> Vec<(u32, u32, u32)> {
     let (width, height) = image.dimensions();
-    let mut layer_map = HashMap::with_capacity((width * height) as usize);
-    
+    let mut layer_map = Vec::with_capacity((width * height) as usize);
+
+
     for y in 0..height {
         for x in 0..width {
             // Skip pixels that are masked (transparent)
@@ -166,7 +170,7 @@ fn image_to_layer_map(image: &RgbImage, palette: &ColorPalette, mask: Option<&Gr
             
             let pixel = *image.get_pixel(x, y);
             let layer_count = palette.get_layer_count_for_color(&pixel);
-            layer_map.insert((x, y), layer_count);
+            layer_map.push((x, y, layer_count));
         }
     }
     
@@ -176,20 +180,45 @@ fn image_to_layer_map(image: &RgbImage, palette: &ColorPalette, mask: Option<&Gr
 // Helper function from existing code
 fn pixels_to_rectangles(pixels: &[(u32, u32)]) -> Vec<Rectangle> {
     let mut rectangles = Vec::new();
-    let mut pixel_set: std::collections::HashSet<(u32, u32)> = pixels.iter().cloned().collect();
-    
-    while let Some(&(start_x, start_y)) = pixel_set.iter().next() {
-        let rect = find_largest_rectangle(&pixel_set, start_x, start_y);
-        
-        for y in rect.y..rect.y + rect.height {
-            for x in rect.x..rect.x + rect.width {
-                pixel_set.remove(&(x, y));
-            }
-        }
-        
-        rectangles.push(rect);
+    let Some(grid_width) = pixels.iter().map(|&(x, _)| x + 1).max() else {
+        return rectangles;
+    };
+    let grid_height = pixels.iter().map(|&(_, y)| y + 1).max().unwrap_or(0);
+    let index = |x: u32, y: u32| y as usize * grid_width as usize + x as usize;
+
+    let mut free = vec![false; grid_width as usize * grid_height as usize];
+    for &(x, y) in pixels {
+        free[index(x, y)] = true;
     }
-    
+
+    // Scan from the top-left so the same pixels always produce the same rectangles.
+    for start_y in 0..grid_height {
+        for start_x in 0..grid_width {
+            if !free[index(start_x, start_y)] {
+                continue;
+            }
+
+            let mut width = 1;
+            while start_x + width < grid_width && free[index(start_x + width, start_y)] {
+                width += 1;
+            }
+
+            let mut height = 1;
+            while start_y + height < grid_height
+                && (start_x..start_x + width).all(|x| free[index(x, start_y + height)])
+            {
+                height += 1;
+            }
+
+            for y in start_y..start_y + height {
+                for x in start_x..start_x + width {
+                    free[index(x, y)] = false;
+                }
+            }
+            rectangles.push(Rectangle { x: start_x, y: start_y, width, height });
+        }
+    }
+
     rectangles
 }
 
@@ -206,10 +235,16 @@ pub fn optimize_mesh_layers(objects: PrintObjects, flat_top: bool) -> PrintObjec
 
 /// Optimize variable height meshes by creating consolidated layers
 fn optimize_variable_height_mesh(objects: &PrintObjects) -> PrintObjects {
-    PrintObjects {
-        black_mesh: consolidate_uniform_layer(&objects.black_mesh),
-        white_mesh: consolidate_by_height(&objects.white_mesh),
-    }
+    let black_mesh = objects.get_mesh_by_name("Black Layer").unwrap_or(&Mesh::new()).clone();
+    let white_mesh = objects.get_mesh_by_name("White Layer").unwrap_or(&Mesh::new()).clone();
+    
+    let opt_black = consolidate_uniform_layer(&black_mesh);
+    let opt_white = consolidate_by_height(&white_mesh);
+    
+    let mut new_objects = PrintObjects::new();
+    new_objects.add_mesh(opt_black, "Black Layer", "#000000");
+    new_objects.add_mesh(opt_white, "White Layer", "#FFFFFF");
+    new_objects
 }
 
 /// Consolidate mesh where all geometry is at the same height (like black base)
@@ -314,41 +349,4 @@ fn consolidate_by_height(mesh: &Mesh) -> Mesh {
     }
     
     optimized_mesh
-}
-
-fn find_largest_rectangle(pixel_set: &std::collections::HashSet<(u32, u32)>, start_x: u32, start_y: u32) -> Rectangle {
-    let mut width = 1;
-    let mut height = 1;
-    
-    // Expand right
-    while pixel_set.contains(&(start_x + width, start_y)) {
-        let mut column_available = true;
-        for y in start_y..start_y + height {
-            if !pixel_set.contains(&(start_x + width, y)) {
-                column_available = false;
-                break;
-            }
-        }
-        if column_available {
-            width += 1;
-        } else {
-            break;
-        }
-    }
-    
-    // Expand down
-    while {
-        let mut row_available = true;
-        for x in start_x..start_x + width {
-            if !pixel_set.contains(&(x, start_y + height)) {
-                row_available = false;
-                break;
-            }
-        }
-        row_available
-    } {
-        height += 1;
-    }
-    
-    Rectangle { x: start_x, y: start_y, width, height }
 }

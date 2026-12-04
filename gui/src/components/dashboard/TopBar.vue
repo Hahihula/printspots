@@ -26,11 +26,12 @@
         <label class="text-xs text-text-muted font-bold">PALETTE</label>
         <select :value="paletteStore.activePaletteId" @change="handlePaletteChange"
           class="bg-dark border border-white/10 rounded px-3 py-1.5 text-sm min-w-[150px] focus:border-secondary outline-none transition-colors">
-          <option v-for="p in paletteStore.palettes" :key="p.id" :value="p.id">
+          <option v-for="p in filteredPalettes" :key="p.id" :value="p.id">
             {{ getPaletteName(p) }}
           </option>
-          <option v-if="paletteStore.palettes.length === 0" disabled>No Palettes</option>
+          <option v-if="filteredPalettes.length === 0" disabled>No Palettes</option>
           <option value="__add_new__" class="text-secondary font-bold">+ Add New Palette...</option>
+          <option v-if="features.color && projectStore.currentProject?.project_type === 'multicolor'" value="__calibrate_color__" class="text-secondary font-bold">🎨 Calibrate Color...</option>
         </select>
       </div>
 
@@ -50,16 +51,27 @@
 </template>
 
 <script setup>
+import { computed } from 'vue';
 import { usePrinterProfileStore } from '../../stores/printerProfile';
 import { usePaletteStore } from '../../stores/palette';
+import { useProjectStore } from '../../stores/project';
 import { useRouter } from 'vue-router';
+import { features } from '../../features';
 import Logo from '../Logo.vue';
 
 const profileStore = usePrinterProfileStore();
 const paletteStore = usePaletteStore();
+const projectStore = useProjectStore();
 const router = useRouter();
 
 defineEmits(['new-project', 'open-project']);
+
+// Filter palettes by project type
+const filteredPalettes = computed(() => {
+  const projectType = projectStore.currentProject?.project_type;
+  if (!projectType) return paletteStore.palettes;
+  return paletteStore.palettes.filter(p => p.palette_type === projectType);
+});
 
 function getPaletteName(palette) {
   return palette.name || `Palette ${palette.id.substring(0, 8)}`;
@@ -80,9 +92,13 @@ function handleProfileChange(event) {
 function handlePaletteChange(event) {
   const value = event.target.value;
   if (value === '__add_new__') {
-    // Navigate to add palette view
-    router.push('/add-palette');
+    // Navigate to add palette view with project type
+    const projectType = projectStore.currentProject?.project_type || 'grayscale';
+    router.push({ path: '/add-palette', query: { type: projectType } });
     // Reset select to current value
+    event.target.value = paletteStore.activePaletteId;
+  } else if (value === '__calibrate_color__') {
+    router.push('/color-calibration');
     event.target.value = paletteStore.activePaletteId;
   } else {
     paletteStore.setActivePalette(value);
@@ -128,7 +144,8 @@ select option {
   padding: 0.5rem;
 }
 
-select option[value="__add_new__"] {
+select option[value="__add_new__"],
+select option[value="__calibrate_color__"] {
   color: #00BCD4;
   font-weight: 600;
   background: #f5f5f5;
